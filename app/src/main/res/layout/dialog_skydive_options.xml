@@ -13,8 +13,18 @@
         android:paddingBottom="8dp">
 
         <TextView
+            android:id="@+id/callHint"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="@string/skydive_call_hint"
+            android:textAppearance="?attr/textAppearanceBody2"
+            android:textColor="?android:attr/textColorSecondary" />
+
+        <TextView
+            android:id="@+id/effortTitle"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
+            android:layout_marginTop="16dp"
             android:text="@string/skydive_effort_title"
             android:textAppearance="?attr/textAppearanceSubtitle2" />
 
@@ -47,19 +57,23 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="16dp"
-            android:text="@string/skydive_speak_replies" />
+            android:text="@string/skydive_speak_replies"
+            android:visibility="gone" />
 
         <TextView
+            android:id="@+id/speakingTitle"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
             android:text="@string/skydive_speaking_title"
-            android:textAppearance="?attr/textAppearanceSubtitle2" />
+            android:textAppearance="?attr/textAppearanceSubtitle2"
+            android:visibility="gone" />
 
         <RadioGroup
             android:id="@+id/speakingGroup"
             android:layout_width="match_parent"
-            android:layout_height="wrap_content">
+            android:layout_height="wrap_content"
+            android:visibility="gone">
 
             <RadioButton
                 android:id="@+id/speakingPause"
@@ -75,11 +89,13 @@
         </RadioGroup>
 
         <TextView
+            android:id="@+id/speakingHint"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="4dp"
             android:text="@string/skydive_speaking_hint"
             android:textAppearance="?attr/textAppearanceBody2"
-            android:textColor="?android:attr/textColorSecondary" />
+            android:textColor="?android:attr/textColorSecondary"
+            android:visibility="gone" />
     </LinearLayout>
 </ScrollView>

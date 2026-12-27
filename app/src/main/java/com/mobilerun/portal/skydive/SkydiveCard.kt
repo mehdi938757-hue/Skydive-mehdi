@@ -47,7 +47,7 @@ class SkydiveCard(private val activity: Activity) {
         val phase = SkydiveState.phase
         val signingIn = SkydiveState.signingIn
         val hasKey = GeminiConfig.hasApiKey(app)
-        val model = if (hasKey) GeminiConfig.model(app) else null
+        val model = if (hasKey) GeminiConfig.liveModel(app) else null
         binding.skydiveOptions.visibility = if (hasKey && !signingIn) View.VISIBLE else View.GONE
         binding.skydiveStatus.text = when {
             signingIn -> activity.getString(R.string.skydive_signing_in)
@@ -151,20 +151,8 @@ class SkydiveCard(private val activity: Activity) {
             val i = efforts.indexOfFirst { it.id == id }
             if (i >= 0) SkydiveState.setEffort(app, SkydiveState.EFFORTS[i])
         }
-        fun speaks(on: Boolean) {
-            view.speakingPause.isEnabled = on
-            view.speakingListen.isEnabled = on
-        }
-        view.speakReplies.isChecked = SkydiveState.speakReplies(app)
-        speaks(view.speakReplies.isChecked)
-        view.speakReplies.setOnCheckedChangeListener { _, on ->
-            SkydiveState.setSpeakReplies(app, on)
-            speaks(on)
-        }
-        view.speakingGroup.check(if (SkydiveState.keepListening(app)) view.speakingListen.id else view.speakingPause.id)
-        view.speakingGroup.setOnCheckedChangeListener { _, id ->
-            SkydiveState.setKeepListening(app, id == view.speakingListen.id)
-        }
+        // Calls are continuous two-way audio, so the old turn-based read-aloud and
+        // pause-while-speaking options no longer apply; the layout keeps them hidden.
         MaterialAlertDialogBuilder(activity)
             .setTitle(R.string.skydive_options)
             .setView(view.root)

@@ -82,6 +82,14 @@ internal object GeminiConfig {
             .putString(MODEL, if (value in LEGACY_MODELS) GeminiApiClient.DEFAULT_MODEL else value).apply()
     }
 
+    /** The real-time call model. A saved Gemini Live model overrides the default; anything else maps to Live 1. */
+    fun liveModel(context: Context): String {
+        val saved = model(context)
+        return if (saved.contains("live", ignoreCase = true)) saved else DEFAULT_LIVE_MODEL
+    }
+
+    const val DEFAULT_LIVE_MODEL = "gemini-live-1"
+
     private fun secretKey(): SecretKey {
         val store = KeyStore.getInstance(KEY_STORE).apply { load(null) }
         (store.getKey(KEY_ALIAS, null) as? SecretKey)?.let { return it }

@@ -10,16 +10,16 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.graphics.Rect
+import android.media.AudioAttributes
 import android.media.AudioDeviceInfo
+import android.media.AudioFocusRequest
 import android.media.AudioManager
 import android.os.Build
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.IBinder
 import android.os.Looper
-import android.speech.SpeechRecognizer
 import android.util.Log
-import android.view.WindowManager
 import android.view.accessibility.AccessibilityWindowInfo
 import android.widget.Toast
 import androidx.annotation.RequiresApi
@@ -27,7 +27,7 @@ import com.mobilerun.portal.R
 import com.mobilerun.portal.service.MobilerunAccessibilityService
 import com.mobilerun.portal.ui.MainActivity
 
-/** Runs one Gemini-powered Skydive session: screen capture, speech input, the agent and the overlay. */
+/** Runs one Gemini Live Skydive call: microphone streaming, live voice, screen capture and the overlay. */
 @RequiresApi(Build.VERSION_CODES.R)
 class SkydiveService : Service() {
     companion object {
@@ -74,15 +74,15 @@ class SkydiveService : Service() {
     private val main = Handler(Looper.getMainLooper())
     private var overlay: SkydiveOverlay? = null
     private var a11y: AccessibilityService? = null
-    @Volatile private var session: GeminiSkydiveSession? = null
+    @Volatile private var session: GeminiLiveSession? = null
     private var capture: GeminiScreenCapture? = null
-    private var speech: GeminiSpeechInput? = null
-    private var voice: SkydiveVoice? = null
     @Volatile private var muted = false
     private var speaking = false
-    private var busy = false
+    private var working = false
+    private var reconnecting = false
+    private var live = false
     private var onSpeaker = false
-    @Volatile private var speechAvailable = true
+    private var focusRequest: AudioFocusRequest? = null
     @Volatile private var finished = false
     @Volatile private var cancelled = false
     @Volatile private var destroyed = false
@@ -102,10 +102,7 @@ class SkydiveService : Service() {
             ACTION_SAY -> {
                 val text = intent.getStringExtra(EXTRA_TEXT).orEmpty()
                 worker.post {
-                    if (session?.say(text) == true) {
-                        voice?.hush()
-                        syncSpeech()
-                    } else {
+                    if (session?.say(text) != true) {
                         main.post { Toast.makeText(this, R.string.skydive_say_busy, Toast.LENGTH_SHORT).show() }
                     }
                 }
@@ -161,14 +158,6 @@ class SkydiveService : Service() {
                 finish(getString(R.string.gemini_key_required), false, userStop = false)
                 return
             }
-            val model = GeminiConfig.model(this)
-            voice = SkydiveVoice(this, key) { on ->
-                worker.post {
-                    speaking = on
-                    refreshStatus()
-                    syncSpeech()
-                }
-            }
             val cap = GeminiScreenCapture(this, projection) {
                 worker.post { finish(getString(R.string.skydive_error_share_stopped), false, userStop = false) }
             }
@@ -179,56 +168,49 @@ class SkydiveService : Service() {
                 return
             }
             val device = DeviceHands(service, view, worker)
-            val api = GeminiApiClient(key, model)
-            val sp = GeminiSpeechInput(
-                this,
-                onResult = { text ->
-                    worker.post {
-                        if (session?.say(text) == true) {
-                            voice?.hush()
-                        }
-                        syncSpeech()
+            val s = GeminiLiveSession(
+                context = this,
+                apiKey = key,
+                model = GeminiConfig.liveModel(this),
+                capture = cap,
+                device = device,
+                worker = worker,
+                events = object : GeminiLiveSession.Events {
+                    override fun onReady() {
+                        ready()
+                    }
+
+                    override fun onReconnecting() {
+                        reconnecting = true
+                        refreshStatus()
+                    }
+
+                    override fun onSpeaking(speaking: Boolean) {
+                        this@SkydiveService.speaking = speaking
+                        refreshStatus()
+                    }
+
+                    override fun onWorking(working: Boolean) {
+                        this@SkydiveService.working = working
+                        refreshStatus()
+                    }
+
+                    override fun onReply(text: String) {
+                        main.post { overlay?.banner(text) }
+                    }
+
+                    override fun onError(message: String) {
+                        main.post { overlay?.banner(message) }
+                    }
+
+                    override fun onFinished(message: String) {
+                        finish(message, false, userStop = false)
                     }
                 },
-                onError = { code ->
-                    if (code == SpeechRecognizer.ERROR_INSUFFICIENT_PERMISSIONS) {
-                        worker.post {
-                            speechAvailable = false
-                            refreshStatus()
-                            syncSpeech()
-                        }
-                    }
-                },
+                thinkingLevel = liveThinking(SkydiveState.effort(this)),
             )
-            speech = sp
-            speechAvailable = sp.available
-            val s = GeminiSkydiveSession(api, cap, device, worker, object : GeminiSkydiveSession.Events {
-                override fun onReady() {
-                    ready()
-                }
-
-                override fun onBusy(value: Boolean) {
-                    busy = value
-                    refreshStatus()
-                    syncSpeech()
-                }
-
-                override fun onReply(text: String) {
-                    main.post { overlay?.banner(text) }
-                    if (SkydiveState.speakReplies(this@SkydiveService)) voice?.say(text)
-                    syncSpeech()
-                }
-
-                override fun onError(message: String) {
-                    main.post { overlay?.banner(message) }
-                    syncSpeech()
-                }
-
-                override fun onFinished(message: String) {
-                    finish(message, false, userStop = false)
-                }
-            }, effort = SkydiveState.effort(this@SkydiveService))
             session = s
+            s.setMicEnabled(!muted)
             s.start()
             worker.post(watch)
             worker.postDelayed({ finish(getString(R.string.skydive_error_time_limit), false, userStop = false) }, MAX_SESSION_MS)
@@ -236,45 +218,49 @@ class SkydiveService : Service() {
             when {
                 cancelled -> finish(null, false, userStop = true)
                 else -> {
-                    Log.w(TAG, "Couldn't start", e)
-                    finish(e.message ?: getString(R.string.skydive_error_generic), false, userStop = false)
+                    Log.w(TAG, "Couldn't start: ${e.javaClass.simpleName}")
+                    finish(getString(R.string.skydive_error_generic), false, userStop = false)
                 }
             }
         }
     }
 
+    /** "low" keeps Gemini Live on its fastest default; stronger levels enable background thinking. */
+    private fun liveThinking(effort: String): String? = when (effort) {
+        "high" -> "HIGH"
+        "medium" -> "MEDIUM"
+        else -> null
+    }
+
     private fun ready() {
         if (finished) return
-        useSpeaker()
-        val service = a11y ?: return
-        Log.i(TAG, "Gemini session live")
-        if (service.rootInActiveWindow?.packageName == packageName) {
-            service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
+        reconnecting = false
+        if (!live) {
+            live = true
+            useSpeaker()
+            requestFocus()
+            val service = a11y
+            if (service != null && service.rootInActiveWindow?.packageName == packageName) {
+                service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_HOME)
+            }
+            SkydiveState.set(SkydiveState.Phase.Live(muted))
         }
-        SkydiveState.set(SkydiveState.Phase.Live(muted))
+        Log.i(TAG, "Gemini live call connected")
         main.post { overlay?.setMic(true, muted) }
         refreshStatus()
-        syncSpeech()
     }
 
     /** The status line mirrors what Gemini/Skydive is doing right now. */
     private fun refreshStatus() {
         if (finished) return
         val text = when {
-            busy -> getString(R.string.gemini_status_thinking)
+            reconnecting -> getString(R.string.skydive_reconnecting)
+            working -> getString(R.string.skydive_working)
+            speaking -> getString(R.string.gemini_status_speaking)
             muted -> getString(R.string.skydive_muted)
-            speaking && !SkydiveState.keepListening(this) -> getString(R.string.gemini_status_speaking)
-            !speechAvailable -> getString(R.string.gemini_voice_unavailable)
             else -> getString(R.string.skydive_listening)
         }
         update(text)
-    }
-
-    /** Speech recognition only runs while the mic is on, Gemini is idle and it isn't talking over the user. */
-    private fun syncSpeech() {
-        val want = !finished && !muted && !busy && speechAvailable &&
-            !(speaking && !SkydiveState.keepListening(this))
-        speech?.setListening(want)
     }
 
     /** Keeps the dock above the keyboard and notices app switches. */
@@ -297,17 +283,18 @@ class SkydiveService : Service() {
 
     private fun toggleMic() {
         worker.post {
+            if (finished) return@post
             muted = !muted
+            session?.setMicEnabled(!muted)
             if (SkydiveState.phase is SkydiveState.Phase.Live) {
                 SkydiveState.set(SkydiveState.Phase.Live(muted))
             }
             main.post { overlay?.setMic(true, muted) }
             refreshStatus()
-            syncSpeech()
         }
     }
 
-    /** Voice replies play through the loudspeaker by default, unless a headset is connected. */
+    /** Call audio plays through the loudspeaker by default, unless a headset is connected. */
     private fun useSpeaker() {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
         val audio = getSystemService(AudioManager::class.java) ?: return
@@ -315,6 +302,21 @@ class SkydiveService : Service() {
         if (audio.communicationDevice?.type != AudioDeviceInfo.TYPE_BUILTIN_EARPIECE || devices.any { it.type in HEADSETS }) return
         val speaker = devices.firstOrNull { it.type == AudioDeviceInfo.TYPE_BUILTIN_SPEAKER } ?: return
         onSpeaker = audio.setCommunicationDevice(speaker)
+    }
+
+    private fun requestFocus() {
+        if (focusRequest != null) return
+        val audio = getSystemService(AudioManager::class.java) ?: return
+        val req = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_MAY_DUCK)
+            .setAudioAttributes(
+                AudioAttributes.Builder()
+                    .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
+                    .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
+                    .build()
+            )
+            .build()
+        runCatching { audio.requestAudioFocus(req) }
+        focusRequest = req
     }
 
     private fun openSay() {
@@ -337,10 +339,8 @@ class SkydiveService : Service() {
         session = null
         capture?.close()
         capture = null
-        speech?.destroy()
-        speech = null
-        voice?.close()
-        voice = null
+        focusRequest?.let { req -> runCatching { getSystemService(AudioManager::class.java)?.abandonAudioFocusRequest(req) } }
+        focusRequest = null
         if (onSpeaker && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) getSystemService(AudioManager::class.java)?.clearCommunicationDevice()
         onSpeaker = false
         main.post {

@@ -673,8 +673,8 @@
 
     <!-- Gemini Skydive -->
     <string name="skydive_card_title">Gemini Skydive</string>
-    <string name="skydive_card_body">Talk to Gemini while it sees your screen and taps, types and draws for you.</string>
-    <string name="skydive_note">Uses your Gemini API key. Latest Gemini models see your screen and Gemini 3.8 natural voice reads the replies aloud. Screen sharing only runs during a session, and you can stop it any time.</string>
+    <string name="skydive_card_body">Talk to Gemini on a live call while it sees your screen and taps, types and scrolls for you.</string>
+    <string name="skydive_note">Uses your Gemini API key. Tap Talk and just speak — Gemini Live (gemini-live-1) listens, answers in a natural voice and can act on your screen in real time. Screen sharing only runs during a session, and you can stop it any time.</string>
     <string name="skydive_sign_in">Set Gemini API key</string>
     <string name="skydive_signing_in">Checking Gemini API key…</string>
     <string name="skydive_signed_in">Gemini API key saved</string>
@@ -686,7 +686,7 @@
     <string name="skydive_connecting">Starting Gemini…</string>
     <string name="skydive_listening">Listening</string>
     <string name="skydive_muted">Microphone off</string>
-    <string name="skydive_live">Gemini is using your phone</string>
+    <string name="skydive_live">On a live call with Gemini</string>
     <string name="skydive_options">Skydive options</string>
     <string name="skydive_effort_title">How hard Gemini thinks</string>
     <string name="skydive_effort_low">Fast</string>
@@ -704,7 +704,7 @@
     <string name="skydive_type">Type to Gemini</string>
     <string name="skydive_say_hint">Tell Gemini what to do</string>
     <string name="skydive_say_send">Send</string>
-    <string name="skydive_say_busy">Gemini is still busy with your last message</string>
+    <string name="skydive_say_busy">Gemini is not ready yet</string>
     <string name="skydive_channel">Gemini Skydive</string>
     <string name="skydive_notification_title">Gemini is using your phone</string>
     <string name="skydive_tile">Skydive</string>
@@ -717,12 +717,17 @@
     <string name="skydive_error_connection">Lost the connection to Gemini</string>
     <string name="skydive_error_share_stopped">Screen sharing stopped</string>
     <string name="skydive_error_time_limit">Skydive stopped after 30 minutes</string>
+    <string name="skydive_reconnecting">Reconnecting…</string>
+    <string name="skydive_working">Using your phone…</string>
+    <string name="skydive_call_hint">Live call mode: Gemini listens continuously and you can interrupt just by speaking. Tap the microphone button in the dock to mute.</string>
+    <string name="skydive_error_key">Gemini rejected the API key. Check it in Portal.</string>
+    <string name="skydive_error_model">Gemini Live isn\'t available for this key. Check the model or key in Portal.</string>
 
     <!-- Gemini API key dialog and session status -->
     <string name="gemini_key_title">Gemini API key</string>
-    <string name="gemini_key_hint">Paste your API key from Google AI Studio. It is encrypted on this device and never logged or uploaded anywhere except Google Gemini. The same key is used for the latest Gemini model (default gemini-helium) and the natural Gemini 3.8 voice.</string>
+    <string name="gemini_key_hint">Paste your API key from Google AI Studio. It is encrypted on this device and never logged or uploaded anywhere except Google Gemini. Skydive calls use Gemini Live (default gemini-live-1) with the same key.</string>
     <string name="gemini_key_label">API key</string>
-    <string name="gemini_model_label">Model (default: gemini-helium)</string>
+    <string name="gemini_model_label">Model (default: gemini-helium; calls use gemini-live-1)</string>
     <string name="gemini_key_save">Save &amp; verify</string>
     <string name="gemini_key_empty">Enter your Gemini API key</string>
     <string name="gemini_model_invalid">Model name can use letters, digits, dot, dash and underscore</string>
