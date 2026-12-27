@@ -1,7 +1,7 @@
 package com.mobilerun.portal.skydive
 
 import android.app.Activity
-import android.content.ActivityNotFoundException
+import android.app.AlertDialog
 import android.content.Intent
 import android.os.Build
 import android.os.Handler
@@ -12,10 +12,11 @@ import android.view.ViewGroup
 import android.widget.Toast
 import com.google.android.material.dialog.MaterialAlertDialogBuilder
 import com.mobilerun.portal.R
+import com.mobilerun.portal.databinding.DialogGeminiKeyBinding
 import com.mobilerun.portal.databinding.DialogSkydiveOptionsBinding
 import com.mobilerun.portal.databinding.ViewSkydiveCardBinding
 
-/** The Skydive card on Portal's main screen: sign in, talk, stop, options. */
+/** The Skydive card on Portal's main screen: save a Gemini API key, talk, stop, options. */
 class SkydiveCard(private val activity: Activity) {
     private val binding = ViewSkydiveCardBinding.inflate(activity.layoutInflater)
     private val main = Handler(Looper.getMainLooper())
@@ -45,15 +46,15 @@ class SkydiveCard(private val activity: Activity) {
     fun render() {
         val phase = SkydiveState.phase
         val signingIn = SkydiveState.signingIn
-        val signedIn = ChatGptAccount.signedIn(app)
-        val email = if (signedIn) ChatGptAccount.email(app) else null
-        binding.skydiveOptions.visibility = if (signedIn && !signingIn) View.VISIBLE else View.GONE
+        val hasKey = GeminiConfig.hasApiKey(app)
+        val model = if (hasKey) GeminiConfig.model(app) else null
+        binding.skydiveOptions.visibility = if (hasKey && !signingIn) View.VISIBLE else View.GONE
         binding.skydiveStatus.text = when {
             signingIn -> activity.getString(R.string.skydive_signing_in)
             phase is SkydiveState.Phase.Connecting -> activity.getString(R.string.skydive_connecting)
             phase is SkydiveState.Phase.Live -> activity.getString(R.string.skydive_live)
-            !signedIn -> activity.getString(R.string.skydive_card_body)
-            email != null -> activity.getString(R.string.skydive_signed_in_as, email)
+            !hasKey -> activity.getString(R.string.skydive_card_body)
+            model != null -> activity.getString(R.string.skydive_signed_in_as, model)
             else -> activity.getString(R.string.skydive_signed_in)
         }
         val ended = phase as? SkydiveState.Phase.Ended
@@ -66,7 +67,7 @@ class SkydiveCard(private val activity: Activity) {
         binding.skydiveAction.text = activity.getString(when {
             signingIn -> R.string.skydive_cancel
             SkydiveState.running -> R.string.skydive_stop
-            !signedIn -> R.string.skydive_sign_in
+            !hasKey -> R.string.skydive_sign_in
             else -> R.string.skydive_talk
         })
         binding.skydiveNote.visibility = if (SkydiveState.running) View.GONE else View.VISIBLE
@@ -74,41 +75,72 @@ class SkydiveCard(private val activity: Activity) {
 
     private fun act() {
         when {
-            SkydiveState.signingIn -> ChatGptAccount.cancel()
+            SkydiveState.signingIn -> SkydiveState.setSigningIn(false)
             SkydiveState.running -> if (supported) SkydiveService.stop(activity)
-            !ChatGptAccount.signedIn(app) -> signIn()
+            !GeminiConfig.hasApiKey(app) -> configureApiKey()
             else -> activity.startActivity(Intent(activity, SkydiveStartActivity::class.java))
         }
     }
 
-    private fun signIn() {
-        val pending = ChatGptAccount.begin()
-        SkydiveState.set(SkydiveState.Phase.Idle)
-        SkydiveState.setSigningIn(true)
-        Thread({
-            val outcome = runCatching {
-                ChatGptAccount.complete(app, pending) {
-                    main.post {
-                        try {
-                            activity.startActivity(Intent(Intent.ACTION_VIEW, pending.authorizeUrl).addCategory(Intent.CATEGORY_BROWSABLE))
-                        } catch (e: ActivityNotFoundException) {
-                            ChatGptAccount.cancel()
-                        }
+    private fun configureApiKey() {
+        val view = DialogGeminiKeyBinding.inflate(LayoutInflater.from(activity))
+        view.geminiModelInput.setText(GeminiConfig.model(app))
+        val dialog = MaterialAlertDialogBuilder(activity)
+            .setTitle(R.string.gemini_key_title)
+            .setView(view.root)
+            .setPositiveButton(R.string.gemini_key_save, null)
+            .setNegativeButton(R.string.skydive_close, null)
+            .create()
+        dialog.show()
+        val saveButton = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+        fun showError(message: String?) {
+            view.geminiKeyError.text = message.orEmpty()
+            view.geminiKeyError.visibility = if (message.isNullOrBlank()) View.GONE else View.VISIBLE
+        }
+        saveButton.setOnClickListener {
+            val key = view.geminiKeyInput.text?.toString()?.trim().orEmpty()
+            val model = view.geminiModelInput.text?.toString()?.trim().orEmpty().ifEmpty { GeminiApiClient.DEFAULT_MODEL }
+            if (key.isEmpty()) {
+                showError(activity.getString(R.string.gemini_key_empty))
+                return@setOnClickListener
+            }
+            if (!model.matches(Regex("[A-Za-z0-9._-]{1,80}"))) {
+                showError(activity.getString(R.string.gemini_model_invalid))
+                return@setOnClickListener
+            }
+            showError(null)
+            saveButton.isEnabled = false
+            view.geminiKeyInput.isEnabled = false
+            view.geminiModelInput.isEnabled = false
+            view.geminiKeyChecking.visibility = View.VISIBLE
+            Thread({
+                val outcome = runCatching { GeminiApiClient(key, model).generate("Reply with OK") }
+                main.post {
+                    view.geminiKeyChecking.visibility = View.GONE
+                    view.geminiKeyInput.isEnabled = true
+                    view.geminiModelInput.isEnabled = true
+                    saveButton.isEnabled = true
+                    if (!dialog.isShowing) return@post
+                    val error = outcome.exceptionOrNull()
+                    if (error != null) {
+                        showError(activity.getString(R.string.gemini_key_invalid, error.message ?: "unknown error"))
+                        return@post
+                    }
+                    runCatching {
+                        GeminiConfig.setApiKey(app, key)
+                        GeminiConfig.setModel(app, model)
+                    }.onSuccess {
+                        dialog.dismiss()
+                        SkydiveState.setSigningIn(false)
+                        SkydiveState.set(SkydiveState.Phase.Idle)
+                        render()
+                        Toast.makeText(app, R.string.gemini_key_saved, Toast.LENGTH_SHORT).show()
+                    }.onFailure { e ->
+                        showError(activity.getString(R.string.gemini_key_invalid, e.message ?: "unknown error"))
                     }
                 }
-            }
-            main.post {
-                // Whichever card is showing now re-renders through SkydiveState.
-                SkydiveState.setSigningIn(false)
-                val error = outcome.exceptionOrNull()
-                val text = when {
-                    error == null -> app.getString(R.string.skydive_signed_in_toast)
-                    error is ChatGptAccount.SignInError -> error.message
-                    else -> null
-                }
-                text?.let { Toast.makeText(app, it, Toast.LENGTH_SHORT).show() }
-            }
-        }, "ChatGptSignIn").start()
+            }, "GeminiKeyCheck").start()
+        }
     }
 
     private fun options() {
@@ -137,9 +169,10 @@ class SkydiveCard(private val activity: Activity) {
         MaterialAlertDialogBuilder(activity)
             .setTitle(R.string.skydive_options)
             .setView(view.root)
-            .setNeutralButton(R.string.skydive_sign_out) { _, _ ->
+            .setPositiveButton(R.string.gemini_change_key) { _, _ -> configureApiKey() }
+            .setNeutralButton(R.string.gemini_remove_key) { _, _ ->
                 if (SkydiveState.running && supported) SkydiveService.stop(activity)
-                ChatGptAccount.signOut(app)
+                GeminiConfig.clear(app)
                 SkydiveState.set(SkydiveState.Phase.Idle)
                 render()
             }

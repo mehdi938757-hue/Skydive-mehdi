@@ -26,7 +26,7 @@ class SkydiveStartActivity : Activity() {
         if (savedInstanceState != null) return
         val problem = when {
             Build.VERSION.SDK_INT < Build.VERSION_CODES.R -> R.string.skydive_unsupported
-            !ChatGptAccount.signedIn(this) -> R.string.skydive_error_sign_in_first
+            !GeminiConfig.hasApiKey(this) -> R.string.skydive_error_sign_in_first
             MobilerunAccessibilityService.getInstance() == null -> R.string.skydive_error_accessibility
             else -> 0
         }
@@ -70,7 +70,7 @@ class SkydiveStartActivity : Activity() {
     }
 }
 
-/** A small box for typing to ChatGPT during a session. */
+/** A small box for typing to Gemini during a session. */
 class SkydiveSayActivity : Activity() {
     private lateinit var binding: ActivitySkydiveSayBinding
 
@@ -95,7 +95,7 @@ class SkydiveSayActivity : Activity() {
     }
 }
 
-/** Where the browser lands after "Sign in with ChatGPT": back to Portal. */
+/** Return target for legacy sign-in links: back to Portal. */
 class SkydiveReturnActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
