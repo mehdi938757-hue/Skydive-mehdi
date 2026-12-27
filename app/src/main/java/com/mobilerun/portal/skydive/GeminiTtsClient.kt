@@ -46,7 +46,8 @@ internal class GeminiTtsClient(private val apiKey: String) {
         for (model in MODELS) {
             if (isCancelled()) throw IOException(CANCELLED)
             try {
-                return decodeAudio(request(trimmed, model, onCall))
+                val (bytes, mime) = request(trimmed, model, onCall)
+                return decodeAudio(bytes, mime)
             } catch (e: Exception) {
                 if (isCancelled() || e.message == CANCELLED) throw IOException(CANCELLED)
                 val error = e as? IOException ?: IOException(e.message ?: "Gemini TTS failed")
