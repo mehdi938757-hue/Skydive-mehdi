@@ -82,14 +82,16 @@ internal class LiveAudioPlayer(
         var framesWritten = 0L
         try {
             while (!closed) {
-                val chunk: Chunk
-                val gen: Int
+                var next: Chunk? = null
+                var gen = -1
                 synchronized(lock) {
                     while (!closed && queue.isEmpty()) lock.wait()
-                    if (closed) break
-                    chunk = queue.removeFirst()
-                    gen = generation
+                    if (!closed) {
+                        next = queue.removeFirst()
+                        gen = generation
+                    }
                 }
+                val chunk = next ?: break
                 if (chunk.generation != gen) continue
 
                 if (out == null || outGen != gen) {
