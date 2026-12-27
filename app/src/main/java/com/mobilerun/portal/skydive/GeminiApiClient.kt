@@ -45,6 +45,7 @@ internal class GeminiApiClient(
         responseMimeType: String? = null,
         temperature: Double = 0.2,
         maxOutputTokens: Int? = null,
+        effort: String = EFFORT_LOW,
     ): String {
         require(contents.length() > 0) { "Contents are empty" }
         val body = JSONObject().put("contents", contents)
@@ -54,10 +55,7 @@ internal class GeminiApiClient(
         val generation = JSONObject().put("temperature", temperature)
         if (responseMimeType != null) generation.put("responseMimeType", responseMimeType)
         if (maxOutputTokens != null) generation.put("maxOutputTokens", maxOutputTokens)
-        // Gemini 2.5 Flash enables thinking by default, which slows down each UI step considerably.
-        if (model.startsWith("gemini-2.5-flash")) {
-            generation.put("thinkingConfig", JSONObject().put("thinkingBudget", 0))
-        }
+        applyThinking(generation, effort)
         body.put("generationConfig", generation)
 
         val request = Request.Builder()
@@ -79,6 +77,45 @@ internal class GeminiApiClient(
             return parseResponse(responseText)
         }
     }
+
+    /**
+     * Keeps each UI step quick: newer Gemini models take a thinking level (minimal/low/medium/high)
+     * while legacy 2.5 Flash still takes a token budget.
+     */
+    private fun applyThinking(generation: JSONObject, effort: String) {
+        if (model.startsWith("gemini-2.5-flash")) {
+            val budget = when (effort) {
+                EFFORT_HIGH -> 8192
+                EFFORT_MEDIUM -> 2048
+                else -> 0
+            }
+            generation.put("thinkingConfig", JSONObject().put("thinkingBudget", budget))
+            return
+        }
+        if (!supportsThinkingLevel(model)) return
+        val level = when (effort) {
+            EFFORT_HIGH -> "HIGH"
+            EFFORT_MEDIUM -> "MEDIUM"
+            else -> if (supportsMinimalThinking(model)) "MINIMAL" else "LOW"
+        }
+        generation.put("thinkingConfig", JSONObject().put("thinkingLevel", level))
+    }
+
+    private fun supportsThinkingLevel(model: String): Boolean =
+        model.startsWith("gemini-helium") ||
+            model.startsWith("gemini-4-") ||
+            model.startsWith("gemini-3.8-flash") ||
+            model.startsWith("gemini-3.6-flash") ||
+            model.startsWith("gemini-3.5-flash") ||
+            model.startsWith("gemini-3.1-flash") ||
+            model.startsWith("gemini-3-flash")
+
+    private fun supportsMinimalThinking(model: String): Boolean =
+        model.startsWith("gemini-helium") ||
+            model.startsWith("gemini-3.6-flash") ||
+            model.startsWith("gemini-3.5-flash") ||
+            model.startsWith("gemini-3.1-flash-lite") ||
+            model.startsWith("gemini-3-flash")
 
     private fun parseResponse(responseText: String): String {
         val root = JSONObject(responseText)
@@ -102,7 +139,11 @@ internal class GeminiApiClient(
     }
 
     companion object {
-        const val DEFAULT_MODEL = "gemini-2.5-flash"
+        /** Latest general-purpose Gemini model (GA December 2026): fast, multimodal and cheap enough for every UI step. */
+        const val DEFAULT_MODEL = "gemini-helium"
+        const val EFFORT_LOW = "low"
+        const val EFFORT_MEDIUM = "medium"
+        const val EFFORT_HIGH = "high"
         private const val MAX_IMAGE_BYTES = 4 * 1024 * 1024
         private val JSON = "application/json; charset=utf-8".toMediaType()
         private val http = OkHttpClient.Builder()

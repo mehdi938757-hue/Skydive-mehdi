@@ -1,7 +1,7 @@
 package com.mobilerun.portal.skydive
 
-import android.icu.text.Transliterator
 import android.content.Context
+import android.icu.text.Transliterator
 import android.media.AudioAttributes
 import android.media.AudioFocusRequest
 import android.media.AudioFormat
@@ -15,13 +15,7 @@ import android.util.Log
 import android.view.textclassifier.TextClassificationManager
 import android.view.textclassifier.TextLanguage
 import androidx.annotation.RequiresApi
-import com.google.mediapipe.tasks.audio.texttospeech.SynthesisOptions
-import com.google.mediapipe.tasks.audio.texttospeech.TextToSpeech
-import com.google.mediapipe.tasks.audio.texttospeech.TextToSpeechOptions
-import com.google.mediapipe.tasks.audio.texttospeech.TtsStream
-import com.google.mediapipe.tasks.core.BaseOptions
-import com.google.mediapipe.tasks.core.Delegate
-import java.io.File
+import okhttp3.Call
 import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
@@ -30,17 +24,24 @@ import kotlin.concurrent.thread
 import android.speech.tts.TextToSpeech as SystemTts
 
 /**
- * Reads ChatGPT's replies aloud on its own thread: Phonon on the phone once its model is here, the
- * system voice until then. [speaking] turns true before a run of replies and false after it, so the
- * microphone can rest meanwhile and ChatGPT doesn't hear itself.
+ * Reads Gemini's replies aloud on its own thread. Replies are synthesised as one complete clip by
+ * Gemini's latest natural voice (gemini-3.8-flash-tts) before playback starts, so the speech never
+ * stutters midway; the phone's own TTS is only a fallback when Gemini's voice can't be reached.
+ * [speaking] turns true before a run of replies and false after it, so the microphone can rest
+ * meanwhile and Gemini doesn't hear itself.
  */
 @RequiresApi(Build.VERSION_CODES.R)
-internal class SkydiveVoice(context: Context, private val speaking: (Boolean) -> Unit) {
+internal class SkydiveVoice(
+    context: Context,
+    apiKey: String?,
+    private val speaking: (Boolean) -> Unit,
+) {
     private val app = context.applicationContext
     private val replies = SpokenReplies()
     private val lock = Object()
     private val audio = app.getSystemService(AudioManager::class.java)
-    // Played as call audio, like ChatGPT's own voice: same route and volume, set by the volume keys.
+    private val gemini = apiKey?.takeIf { it.isNotBlank() }?.let { GeminiTtsClient(it) }
+    // Played as call audio: same route and volume, set by the volume keys.
     private val attributes = AudioAttributes.Builder()
         .setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION)
         .setContentType(AudioAttributes.CONTENT_TYPE_SPEECH)
@@ -49,11 +50,9 @@ internal class SkydiveVoice(context: Context, private val speaking: (Boolean) ->
         .setAudioAttributes(attributes)
         .build()
     @Volatile private var closed = false
-    @Volatile private var stream: TtsStream? = null
+    @Volatile private var activeCall: Call? = null
     @Volatile private var track: AudioTrack? = null
     @Volatile private var system: SystemTts? = null
-    private var phonon: TextToSpeech? = null
-    private var phononFailed = false
     private var systemFailed = false
 
     init {
@@ -65,30 +64,36 @@ internal class SkydiveVoice(context: Context, private val speaking: (Boolean) ->
         synchronized(lock) { lock.notifyAll() }
     }
 
-    /** ChatGPT moved on to a new request: stop the reply being read and drop the ones waiting. */
+    /** Gemini moved on to a new request: stop the reply being read and drop the ones waiting. */
     fun hush() {
         if (closed) return
         replies.clear()
-        stream?.cancel()
-        track?.let { runCatching { it.pause(); it.flush() } }
-        system?.let { runCatching { it.stop() } }
+        stopSpeaking()
     }
 
     /** Stops talking at once; the voices are let go on the voice thread. */
     fun close() {
+        if (closed) return
         closed = true
         replies.clear()
-        stream?.cancel()
-        track?.let { runCatching { it.pause(); it.flush() } }
-        system?.let { runCatching { it.stop() } }
+        stopSpeaking()
         synchronized(lock) { lock.notifyAll() }
     }
 
+    /** Cancels an in-flight synthesis and silences whatever is playing right now. */
+    private fun stopSpeaking() {
+        activeCall?.let { call -> runCatching { call.cancel() } }
+        activeCall = null
+        track?.let { t ->
+            // Release happens on the voice thread once its loop notices the reply is stale.
+            runCatching { t.pause(); t.flush(); t.stop() }
+        }
+        system?.let { runCatching { it.stop() } }
+    }
+
     private fun run() {
-        // Synthesis has to keep ahead of playback even while a game loads the CPU.
         Process.setThreadPriority(Process.THREAD_PRIORITY_AUDIO)
         try {
-            loadPhonon()
             while (!closed) {
                 var reply = awaitNext() ?: break
                 speaking(true)
@@ -103,8 +108,13 @@ internal class SkydiveVoice(context: Context, private val speaking: (Boolean) ->
             }
         } catch (_: InterruptedException) {
         } finally {
-            runCatching { phonon?.close() }
-            phonon = null
+            activeCall?.let { runCatching { it.cancel() } }
+            activeCall = null
+            track?.let { t ->
+                runCatching { t.pause(); t.flush(); t.stop() }
+                runCatching { t.release() }
+            }
+            track = null
             system?.let { runCatching { it.stop(); it.shutdown() } }
             system = null
             runCatching { audio?.abandonAudioFocusRequest(focus) }
@@ -125,108 +135,85 @@ internal class SkydiveVoice(context: Context, private val speaking: (Boolean) ->
     private fun speak(reply: SpokenReplies.Reply) {
         val text = reply.text
         val turn = reply.generation
-        loadPhonon()
-        val p = phonon
-        val reading = ReplyLanguage.reading(text, ::toLatin, ::guesses)
-        val language = reading.language
-        val words = reading.phonon
-        // Phonon only speaks English; anything else goes to the system voice.
-        if (p != null && words != null) {
-            val ok = runCatching { speakPhonon(p, words, turn) }
-                .onFailure { if (live(turn)) Log.w(TAG, "Phonon failed: ${it.message}") }
+        val tts = gemini
+        if (tts != null) {
+            val ok = runCatching { speakGemini(tts, text, turn) }
+                .onFailure { if (live(turn)) Log.w(TAG, "Gemini voice failed: ${it.message}") }
                 .isSuccess
-            if (!ok && live(turn)) speakSystem(text, language, turn)
-        } else {
-            speakSystem(text, language, turn)
+            if (ok || !live(turn)) return
+            Log.i(TAG, "Using system voice instead")
         }
-        if (!closed && replies.generation != turn) Log.d(TAG, "Stopped: ChatGPT moved on")
+        val language = ReplyLanguage.reading(text, ::toLatin, ::guesses).language
+        speakSystem(text, language, turn)
+        if (!closed && replies.generation != turn) Log.d(TAG, "Stopped: Gemini moved on")
     }
 
     private fun live(turn: Int) = !closed && replies.generation == turn
 
-    private fun loadPhonon() {
-        if (phonon != null || phononFailed || closed || !PhononModel.ready(app)) return
+    /** Fetches the whole sentence from Gemini TTS, then plays the buffered clip without gaps. */
+    private fun speakGemini(tts: GeminiTtsClient, text: String, turn: Int) {
         val started = SystemClock.elapsedRealtime()
-        phonon = try {
-            val base = BaseOptions.builder()
-                .setModelAssetPath(PhononModel.file(app).absolutePath)
-                .setDelegate(Delegate.CPU)
-                .build()
-            val cache = File(app.cacheDir, "phonon").apply { mkdirs() }
-            TextToSpeech.create(TextToSpeechOptions(base, PhononModel.VOICE, "en-US", 1.0f, 0, cache.absolutePath))
-        } catch (e: Throwable) {
-            // Also the missing native library on phones that aren't arm64.
-            phononFailed = true
-            Log.w(TAG, "Phonon unavailable: ${e.message}")
-            null
-        }
-        if (phonon != null) Log.i(TAG, "Phonon loaded in ${SystemClock.elapsedRealtime() - started} ms")
+        val speech = tts.synthesize(
+            text,
+            isCancelled = { !live(turn) },
+            onCall = { call ->
+                activeCall = call
+                if (!live(turn)) runCatching { call.cancel() }
+            },
+        )
+        activeCall = null
+        if (!live(turn)) return
+        Log.d(
+            TAG,
+            "Gemini voice ready in ${SystemClock.elapsedRealtime() - started} ms " +
+                "(${speech.pcm.size / (2 * speech.channels)} frames at ${speech.sampleRate} Hz)",
+        )
+        playSpeech(speech, turn)
     }
 
-    private fun speakPhonon(p: TextToSpeech, text: String, turn: Int) {
-        val started = SystemClock.elapsedRealtime()
-        val s = p.openStream(text, SynthesisOptions(), true)
-        stream = s
-        var out: AudioTrack? = null
-        var frames = 0L
-        var synthMs = 0L
-        try {
-            while (live(turn)) {
-                val before = SystemClock.elapsedRealtime()
-                val chunk = s.readNext() ?: break
-                synthMs += SystemClock.elapsedRealtime() - before
-                val samples = chunk.samples
-                if (samples.isEmpty()) continue
-                val t = out ?: newTrack(chunk.sampleRateHz).also {
-                    out = it
-                    track = it
-                    it.play()
-                    Log.d(TAG, "First audio after ${SystemClock.elapsedRealtime() - started} ms")
-                }
-                t.write(samples, 0, samples.size, AudioTrack.WRITE_BLOCKING)
-                frames += samples.size
-            }
-            out?.let { t ->
-                drain(t, frames, turn)
-                if (live(turn)) Log.d(TAG, "Phonon: ${frames * 1000 / t.sampleRate} ms of speech, synthesis $synthMs ms, underruns ${t.underrunCount}")
-            }
-        } finally {
-            stream = null
-            runCatching { s.close() }
-            out?.let {
-                track = null
-                // stop() would still play what is buffered.
-                if (!live(turn)) runCatching { it.pause(); it.flush() }
-                runCatching { it.stop() }
-                it.release()
-            }
-        }
-    }
-
-    private fun newTrack(rate: Int): AudioTrack {
-        val min = AudioTrack.getMinBufferSize(rate, AudioFormat.CHANNEL_OUT_MONO, AudioFormat.ENCODING_PCM_FLOAT)
-        // A streaming track only starts once its buffer is full. From Android 12 the start point can be set
-        // apart, so the buffer can hold two seconds of speech and absorb stalls in synthesis.
-        val roomy = Build.VERSION.SDK_INT >= Build.VERSION_CODES.S
-        val track = AudioTrack.Builder()
+    private fun playSpeech(speech: SpeechAudio, turn: Int) {
+        val pcm = speech.pcm
+        val frameBytes = 2 * speech.channels
+        val frames = pcm.size / frameBytes
+        if (frames <= 0) throw java.io.IOException("Gemini voice returned empty audio")
+        val channelMask = if (speech.channels >= 2) AudioFormat.CHANNEL_OUT_STEREO else AudioFormat.CHANNEL_OUT_MONO
+        val min = AudioTrack.getMinBufferSize(speech.sampleRate, channelMask, AudioFormat.ENCODING_PCM_16BIT)
+        if (min <= 0) throw java.io.IOException("Audio playback unavailable")
+        val bytes = frames * frameBytes
+        val out = AudioTrack.Builder()
             .setAudioAttributes(attributes)
             .setAudioFormat(AudioFormat.Builder()
-                .setEncoding(AudioFormat.ENCODING_PCM_FLOAT)
-                .setSampleRate(rate)
-                .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                .setSampleRate(speech.sampleRate)
+                .setChannelMask(channelMask)
                 .build())
-            .setBufferSizeInBytes(maxOf(min * 2, if (roomy) rate * 4 * 2 else rate / 5 * 4))
+            // The whole clip fits in the buffer, so the playback head never runs dry mid-sentence.
+            .setBufferSizeInBytes(maxOf(min * 2, bytes))
             .setTransferMode(AudioTrack.MODE_STREAM)
             .build()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) track.setStartThresholdInFrames(rate / 10)
-        return track
-    }
-
-    /** Waits until everything written has been heard, or the reply is cut. */
-    private fun drain(t: AudioTrack, frames: Long, turn: Int) {
-        val deadline = SystemClock.elapsedRealtime() + frames * 1000 / t.sampleRate + 1_000
-        while (live(turn) && t.playbackHeadPosition.toLong() < frames && SystemClock.elapsedRealtime() < deadline) {
-            Thread.sleep(20)
+        track = out
+        try {
+            out.play()
+            var written = 0
+            while (written < bytes && live(turn)) {
+                val n = out.write(pcm, written, bytes - written, AudioTrack.WRITE_BLOCKING)
+                if (n <= 0) break
+                written += n
+            }
+            if (!live(turn)) return
+            // Wait until everything buffered has actually been heard (or the reply is cut).
+            val deadline = SystemClock.elapsedRealtime() + frames * 1000L / speech.sampleRate + 1_500L
+            while (live(turn) &&
+                (out.playbackHeadPosition.toLong() and 0xFFFFFFFFL) < frames &&
+                SystemClock.elapsedRealtime() < deadline
+            ) {
+                Thread.sleep(15)
+            }
+        } finally {
+            if (track === out) track = null
+            runCatching { out.pause(); out.flush() }
+            runCatching { out.stop() }
+            runCatching { out.release() }
         }
     }
 

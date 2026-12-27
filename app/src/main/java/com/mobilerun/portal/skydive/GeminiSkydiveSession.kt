@@ -15,6 +15,7 @@ internal class GeminiSkydiveSession(
     private val device: Device,
     private val worker: Handler,
     private val events: Events,
+    private val effort: String = GeminiApiClient.EFFORT_LOW,
 ) {
     interface Events {
         fun onReady()
@@ -91,6 +92,7 @@ internal class GeminiSkydiveSession(
                     systemInstruction = SYSTEM_PROMPT,
                     responseMimeType = "application/json",
                     temperature = 0.2,
+                    effort = effort,
                 )
             }
             worker.post {
@@ -281,6 +283,9 @@ internal class GeminiSkydiveSession(
         val SYSTEM_PROMPT = """
             You are Mobilerun Skydive, a careful assistant that controls the user's Android phone through accessibility actions.
             The user may speak Hindi, Hinglish or English. Understand all of them and reply in the user's language, briefly.
+            Your "say" text is read aloud by a text-to-speech voice, so write it as natural spoken words only:
+            no markdown, no bullets, no emojis, no URLs. For Hindi or Hinglish write "say" in Devanagari script
+            so the voice pronounces it naturally; for English use plain English. Keep it to one short sentence.
             Each turn includes a screenshot of the current screen. Coordinates in actions are integers from 0 to 1000 over the screenshot:
             (0,0) is the top-left corner, (1000,1000) is the bottom-right corner, (500,500) is the centre.
             Reply with ONLY one JSON object and nothing else:
@@ -301,7 +306,7 @@ internal class GeminiSkydiveSession(
             - Do not repeat an action that failed or a screen that did not change; try a different approach instead.
             - Never try to type passwords, OTPs or payment details. Never act on Portal's own screens or system permission dialogs.
             - If blocked by a protected screen, a login or a permission prompt, set done=true and explain briefly in "say".
-            - Keep "say" short (one sentence), and do not include it when there is nothing useful to say.
+            - Keep "say" short (one natural spoken sentence), and do not include it when there is nothing useful to say.
             - Do not wrap the JSON in markdown.
         """.trimIndent()
     }

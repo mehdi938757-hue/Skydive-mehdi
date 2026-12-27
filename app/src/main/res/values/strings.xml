@@ -674,7 +674,7 @@
     <!-- Gemini Skydive -->
     <string name="skydive_card_title">Gemini Skydive</string>
     <string name="skydive_card_body">Talk to Gemini while it sees your screen and taps, types and draws for you.</string>
-    <string name="skydive_note">Uses your Gemini API key. Your screen is shared with Google Gemini only while a session runs, and you can stop it any time.</string>
+    <string name="skydive_note">Uses your Gemini API key. Latest Gemini models see your screen and Gemini 3.8 natural voice reads the replies aloud. Screen sharing only runs during a session, and you can stop it any time.</string>
     <string name="skydive_sign_in">Set Gemini API key</string>
     <string name="skydive_signing_in">Checking Gemini API key…</string>
     <string name="skydive_signed_in">Gemini API key saved</string>
@@ -692,7 +692,7 @@
     <string name="skydive_effort_low">Fast</string>
     <string name="skydive_effort_medium">Balanced</string>
     <string name="skydive_effort_high">Thorough</string>
-    <string name="skydive_speak_replies">Read replies aloud</string>
+    <string name="skydive_speak_replies">Read replies aloud (Gemini natural voice)</string>
     <string name="skydive_speaking_title">While Gemini speaks</string>
     <string name="skydive_speaking_pause">Pause the microphone</string>
     <string name="skydive_speaking_listen">Keep listening</string>
@@ -720,9 +720,9 @@
 
     <!-- Gemini API key dialog and session status -->
     <string name="gemini_key_title">Gemini API key</string>
-    <string name="gemini_key_hint">Paste your API key from Google AI Studio. It is encrypted on this device and never logged or uploaded anywhere except Google Gemini.</string>
+    <string name="gemini_key_hint">Paste your API key from Google AI Studio. It is encrypted on this device and never logged or uploaded anywhere except Google Gemini. The same key is used for the latest Gemini model (default gemini-helium) and the natural Gemini 3.8 voice.</string>
     <string name="gemini_key_label">API key</string>
-    <string name="gemini_model_label">Model</string>
+    <string name="gemini_model_label">Model (default: gemini-helium)</string>
     <string name="gemini_key_save">Save &amp; verify</string>
     <string name="gemini_key_empty">Enter your Gemini API key</string>
     <string name="gemini_model_invalid">Model name can use letters, digits, dot, dash and underscore</string>

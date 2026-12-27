@@ -159,7 +159,6 @@ class SkydiveCard(private val activity: Activity) {
         speaks(view.speakReplies.isChecked)
         view.speakReplies.setOnCheckedChangeListener { _, on ->
             SkydiveState.setSpeakReplies(app, on)
-            if (on) PhononModel.fetch(app)
             speaks(on)
         }
         view.speakingGroup.check(if (SkydiveState.keepListening(app)) view.speakingListen.id else view.speakingPause.id)

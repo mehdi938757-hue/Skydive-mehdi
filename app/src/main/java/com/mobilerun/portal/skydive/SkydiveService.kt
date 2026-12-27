@@ -162,8 +162,7 @@ class SkydiveService : Service() {
                 return
             }
             val model = GeminiConfig.model(this)
-            if (SkydiveState.speakReplies(this)) PhononModel.fetch(this)
-            voice = SkydiveVoice(this) { on ->
+            voice = SkydiveVoice(this, key) { on ->
                 worker.post {
                     speaking = on
                     refreshStatus()
@@ -228,7 +227,7 @@ class SkydiveService : Service() {
                 override fun onFinished(message: String) {
                     finish(message, false, userStop = false)
                 }
-            })
+            }, effort = SkydiveState.effort(this@SkydiveService))
             session = s
             s.start()
             worker.post(watch)

@@ -64,15 +64,22 @@ internal object GeminiConfig {
         }
     }
 
+    // Defaults saved by the first Gemini build; they are outdated or retired now, so move them forward.
+    private val LEGACY_MODELS = setOf(
+        "gemini-2.5-flash", "gemini-2.5-flash-lite", "gemini-2.5-pro", "gemini-flash-latest",
+    )
+
     fun model(context: Context): String {
         val value = context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .getString(MODEL, GeminiApiClient.DEFAULT_MODEL).orEmpty().trim()
+        if (value in LEGACY_MODELS) return GeminiApiClient.DEFAULT_MODEL
         return if (value.matches(Regex("[A-Za-z0-9._-]{1,80}"))) value else GeminiApiClient.DEFAULT_MODEL
     }
 
     fun setModel(context: Context, model: String) {
         val value = model.trim().ifEmpty { GeminiApiClient.DEFAULT_MODEL }
-        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().putString(MODEL, value).apply()
+        context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+            .putString(MODEL, if (value in LEGACY_MODELS) GeminiApiClient.DEFAULT_MODEL else value).apply()
     }
 
     private fun secretKey(): SecretKey {
